@@ -13,6 +13,7 @@ use warnings;
 
 use Slim::Player::Playlist;
 use Slim::Utils::Log;
+use URI::Escape qw(uri_escape_utf8 uri_unescape);
 use Plugins::YouTubeMusic::API;
 use Plugins::YouTubeMusic::ProtocolHandler;
 
@@ -32,9 +33,16 @@ sub getFormatForURL { 'ytmplaylist' }
 sub explodePlaylist {
     my ($class, $client, $uri, $callback) = @_;
 
+    my ($alarm) = $uri =~ m{^ytm-alarm://(.+)$};
+    if (defined $alarm) {
+        $log->info("Exploding alarm $alarm");
+        Plugins::YouTubeMusic::ProtocolHandler::cancel_radio($client) if $client;
+        return _explode_alarm($client, $callback, $alarm);
+    }
+
     my ($browse_id) = $uri =~ m{^ytmplaylist://(.+)$};
     unless ($browse_id) {
-        $log->error("Malformed ytmplaylist:// URL: $uri");
+        $log->error("Malformed playlist URL: $uri");
         $callback->([]);
         return;
     }
@@ -135,8 +143,9 @@ sub _recap_id {
 }
 
 sub _emit_tracks {
-    my ($client, $callback, $items, $label) = @_;
+    my ($client, $callback, $items, $label, $on_empty) = @_;
     unless ($items && ref $items eq 'ARRAY') {
+        return $on_empty->() if $on_empty;
         $log->error("Failed to explode playlist $label");
         $callback->([]);
         return;
@@ -163,9 +172,165 @@ sub _emit_tracks {
         }
     }
 
+    unless (@urls) {
+        return $on_empty->() if $on_empty;
+        $callback->([]);
+        return;
+    }
     _mix($client, \@urls);
     $log->info("Exploded playlist $label into " . scalar(@urls) . " tracks");
     $callback->(\@urls);
+}
+
+sub _alarm_get {
+    my ($client, $path, $cb) = @_;
+    my $account = Plugins::YouTubeMusic::Plugin->alarmAccountId($client);
+    Plugins::YouTubeMusic::API->accountGet($path, $account, $cb);
+}
+
+sub _backup {
+    my ($client, $callback) = @_;
+    $log->info('No alarm tracks, using the server backup sound');
+    $callback->(['loop://html/slim-backup-alarm.mp3']);
+}
+
+sub _home_buckets {
+    my $sections = shift;
+    my (@songs, @playlists);
+    if (ref $sections eq 'ARRAY') {
+        for my $section (@{$sections}) {
+            next unless ref $section eq 'HASH';
+            for my $item (@{$section->{items} || []}) {
+                next unless ref $item eq 'HASH';
+                if ($item->{videoId} && @songs < 40) {
+                    push @songs, $item;
+                } elsif (($item->{type} || '') eq 'playlist' && $item->{browseId}) {
+                    push @playlists, $item;
+                }
+            }
+        }
+    }
+    return (\@songs, \@playlists);
+}
+
+sub _explode_alarm {
+    my ($client, $callback, $body) = @_;
+    return _explode_alarm_feed($client, $callback) if $body eq 'feed';
+    return _explode_alarm_random($client, $callback) if $body eq 'random';
+    return _explode_alarm_liked($client, $callback) if $body eq 'liked';
+    if ($body =~ m{^playlist/(.+)$}) {
+        return _explode_alarm_browse($client, $callback, uri_unescape($1), sub {
+            _explode_alarm_feed($client, $callback);
+        });
+    }
+    if ($body =~ m{^mood/([^/]+)/random$}) {
+        return _explode_alarm_mood($client, $callback, uri_unescape($1), undef);
+    }
+    if ($body =~ m{^mood/([^/]+)/(.+)$}) {
+        return _explode_alarm_mood($client, $callback, uri_unescape($1), uri_unescape($2));
+    }
+    _backup($client, $callback);
+}
+
+sub _explode_alarm_browse {
+    my ($client, $callback, $browse_id, $on_empty) = @_;
+    _alarm_get($client, '/playlist?browseId=' . uri_escape_utf8($browse_id), sub {
+        my $data = shift;
+        my $items = (ref $data eq 'HASH') ? $data->{items} : undef;
+        _emit_tracks($client, $callback, $items, $browse_id, $on_empty);
+    });
+}
+
+sub _explode_alarm_feed {
+    my ($client, $callback) = @_;
+    _alarm_get($client, '/browse/home', sub {
+        my ($songs, $playlists) = _home_buckets(shift);
+        if (@{$songs}) {
+            return _emit_tracks($client, $callback, $songs, 'feed', sub { _backup($client, $callback) });
+        }
+        if (@{$playlists}) {
+            return _explode_alarm_browse($client, $callback, $playlists->[0]{browseId}, sub {
+                _explode_alarm_liked($client, $callback, 1);
+            });
+        }
+        _explode_alarm_liked($client, $callback, 1);
+    });
+}
+
+sub _explode_alarm_liked {
+    my ($client, $callback, $from_feed) = @_;
+    _alarm_get($client, '/library/liked', sub {
+        my $data = shift;
+        my $items = (ref $data eq 'HASH') ? $data->{items} : undef;
+        my $on_empty = $from_feed
+            ? sub { _backup($client, $callback) }
+            : sub { _explode_alarm_feed($client, $callback) };
+        _emit_tracks($client, $callback, $items, 'liked', $on_empty);
+    });
+}
+
+sub _explode_alarm_random {
+    my ($client, $callback) = @_;
+    _alarm_get($client, '/browse/home', sub {
+        my ($songs, $playlists) = _home_buckets(shift);
+        my @choices;
+        push @choices, { playlist => $_ } for @{$playlists};
+        push @choices, { songs => $songs } if @{$songs};
+        unless (@choices) {
+            return _explode_alarm_feed($client, $callback);
+        }
+        my $pick = $choices[int(rand(@choices))];
+        if ($pick->{playlist}) {
+            return _explode_alarm_browse($client, $callback, $pick->{playlist}{browseId}, sub {
+                _explode_alarm_feed($client, $callback);
+            });
+        }
+        _emit_tracks($client, $callback, $pick->{songs}, 'random', sub {
+            _explode_alarm_feed($client, $callback);
+        });
+    });
+}
+
+sub _mood_ids {
+    my $data = shift;
+    my @ids;
+    return @ids unless ref $data eq 'ARRAY';
+    for my $section (@{$data}) {
+        next unless ref $section eq 'HASH';
+        for my $item (@{$section->{items} || []}) {
+            next unless ref $item eq 'HASH' && $item->{browseId};
+            push @ids, $item->{browseId};
+        }
+    }
+    return @ids;
+}
+
+sub _explode_alarm_mood {
+    my ($client, $callback, $params, $browse_id) = @_;
+    my $path = '/browse/mood_category?browseId=FEmusic_moods_and_genres_category&params='
+        . uri_escape_utf8($params);
+    _alarm_get($client, $path, sub {
+        my @ids = _mood_ids(shift);
+        my $pick;
+        if ($browse_id) {
+            ($pick) = grep { $_ eq $browse_id } @ids;
+            $pick ||= $ids[int(rand(@ids))] if @ids;
+        } elsif (@ids) {
+            $pick = $ids[int(rand(@ids))];
+        }
+        unless ($pick) {
+            return _explode_alarm_feed($client, $callback);
+        }
+        _explode_alarm_browse($client, $callback, $pick, sub {
+            my @rest = grep { $_ ne $pick } @ids;
+            if (@rest) {
+                return _explode_alarm_browse($client, $callback, $rest[int(rand(@rest))], sub {
+                    _explode_alarm_feed($client, $callback);
+                });
+            }
+            _explode_alarm_feed($client, $callback);
+        });
+    });
 }
 
 sub _mix {

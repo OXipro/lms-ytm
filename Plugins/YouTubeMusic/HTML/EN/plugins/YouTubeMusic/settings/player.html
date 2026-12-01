@@ -20,6 +20,22 @@
 		[% END %]
 	[% END %]
 
+	[% WRAPPER setting title="PLUGIN_YOUTUBEMUSIC_ALARM_ACCOUNT" desc="PLUGIN_YOUTUBEMUSIC_ALARM_ACCOUNT_DESC" %]
+		<label style="display:flex;align-items:center;gap:8px;margin:6px 0;">
+			<input type="radio" name="pref_alarmAccount" value="" [% IF alarmAccount == '' %]checked[% END %] />
+			[% 'PLUGIN_YOUTUBEMUSIC_ALARM_ACCOUNT_SAME' | string %]
+		</label>
+		[% FOREACH account IN accountList %]
+		<label style="display:flex;align-items:center;gap:8px;margin:6px 0;">
+			<input type="radio" name="pref_alarmAccount" value="[% account.id | html %]" [% IF alarmAccount == account.id %]checked[% END %] />
+			[% IF account.photoSrc %]
+			<img src="[% account.photoSrc | html %]" width="36" height="36" alt="" style="border-radius:50%;object-fit:cover;" />
+			[% END %]
+			<span>[% account.name | html %]</span>
+		</label>
+		[% END %]
+	[% END %]
+
 	[% WRAPPER setting title="PLUGIN_YOUTUBEMUSIC_STREAM_FORMAT" desc="PLUGIN_YOUTUBEMUSIC_STREAM_FORMAT_DESC" %]
 		<select class="stdedit" name="pref_streamFormat" id="pref_streamFormat">
 			<option value="auto" [% IF streamFormat == 'auto' %]selected[% END %]>Auto (server setting)</option>

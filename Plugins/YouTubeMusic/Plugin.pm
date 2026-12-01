@@ -33,9 +33,9 @@ my $log   = Slim::Utils::Log->addLogCategory({
 });
 
 my $PROXY_PID;
-my $ALARM_BUSY = 0;
-my $ALARM_TRIES = 0;
-my $ALARM_AT = 0;
+my %ALARM_MENU;
+my %ALARM_BUSY;
+my $ALARM_MENU_WRAP;
 
 sub initPlugin {
     my $class = shift;
@@ -69,6 +69,10 @@ sub initPlugin {
     Slim::Player::ProtocolHandlers->registerHandler(
         'ytmplaylist', 'Plugins::YouTubeMusic::PlaylistProtocolHandler'
     );
+    Slim::Player::ProtocolHandlers->registerHandler(
+        'ytm-alarm', 'Plugins::YouTubeMusic::PlaylistProtocolHandler'
+    );
+    _install_alarm_menu();
     Slim::Web::ImageProxy->registerHandler(
         match => qr{(?:googleusercontent|ggpht|ytimg)\.com},
         func  => \&_artwork_url,
@@ -1652,108 +1656,215 @@ sub _schedule_alarm_playlists {
     Slim::Utils::Timers::setTimer(__PACKAGE__, Time::HiRes::time() + $delay, \&_refresh_alarm_playlists);
 }
 
-sub _alarm_account {
+sub _alarm_client {
     my $hint = shift;
-    my $client;
+    return $hint if blessed($hint) && $hint->isa('Slim::Player::Client');
     if (blessed($hint) && $hint->can('client')) {
-        $client = $hint->client;
-    } elsif (blessed($hint) && $hint->isa('Slim::Player::Client')) {
-        $client = $hint;
+        my $client = eval { $hint->client };
+        return $client if blessed($client) && $client->isa('Slim::Player::Client');
     }
+    return undef;
+}
+
+sub alarmAccountId {
+    my ($class, $hint) = @_;
+    my $client = _alarm_client($hint);
     if ($client) {
-        my $id = Plugins::YouTubeMusic::API->accountId($client);
-        return $id if $id;
+        my $pick = $prefs->client($client)->get('alarmAccount');
+        if (defined $pick && $pick ne '') {
+            return '' if $pick eq '-';
+            return $pick;
+        }
+        return Plugins::YouTubeMusic::API->accountId($client) || '';
     }
     my $server = $prefs->get('activeAccount') || '';
-    return '' if !$server || $server eq '-';
-    return $server;
+    return ($server && $server ne '-') ? $server : '';
 }
 
-sub _system_playlist {
-    my ($shelf, $title) = @_;
-    my $text = join(' ', grep { defined && length } $shelf, $title);
-    return $text =~ /recap|replay|r[eé]cap|\bmix\b|discover|d[eé]couvert|radio|daily|supermix|listen again|quick pick|for you|pour vous/i;
-}
-
-sub _alarm_items {
-    my ($library, $home) = @_;
-    my @items = (
-        { title => '{PLUGIN_YOUTUBEMUSIC_FEED}', url => 'ytmplaylist://feed' },
-    );
-    my %seen = (
-        'ytmplaylist://feed' => 1,
-    );
-    my $recap = 0;
-    my @system;
-    my $push = sub {
-        my ($title, $url, $bucket) = @_;
-        return if !$title || !$url || $seen{$url}++;
-        push @{$bucket}, { title => $title, url => $url };
+sub _install_alarm_menu {
+    return if $ALARM_MENU_WRAP;
+    $ALARM_MENU_WRAP = 1;
+    my $orig = \&Slim::Utils::Alarm::getPlaylists;
+    no warnings 'redefine';
+    *Slim::Utils::Alarm::getPlaylists = sub {
+        my ($alarm_class, $client) = @_;
+        my $groups = _alarm_groups($client);
+        _publish_alarm_titles($groups);
+        my $list = $orig->($alarm_class, $client);
+        my $label = sourceLabel();
+        my $legacy = cstring($client, 'PLUGIN_YOUTUBEMUSIC');
+        my @keep;
+        for my $type (@{$list || []}) {
+            my $name = $type->{type} || '';
+            my $items = $type->{items} || [];
+            my $ytm = @{$items} && !grep {
+                my $url = $_->{url} || '';
+                $url !~ m{^ytm(?:playlist|-alarm)://}
+            } @{$items};
+            my $ours = $ytm && ($name eq $legacy || index($name, "$label: ") == 0);
+            push @keep, $type unless $ours;
+        }
+        push @keep, @{_alarm_display($client, $groups)};
+        return \@keep;
     };
-    if (ref $home eq 'ARRAY') {
-        for my $section (@{$home}) {
-            next unless ref $section eq 'HASH';
-            my $shelf = $section->{title} || '';
-            for my $item (@{ $section->{items} || [] }) {
-                next unless ref $item eq 'HASH' && ($item->{type} || '') eq 'playlist' && $item->{browseId};
-                my $title = $item->{title} || $shelf;
-                my $text = "$shelf $title";
-                if ($text =~ /recap|replay|r[eé]cap/i) {
-                    $recap = 1;
-                    next;
+}
+
+sub _publish_alarm_titles {
+    my $groups = shift || [];
+    for my $group (@{$groups}) {
+        my @items = map { { title => $_->{title}, url => $_->{url} } } @{$group->{items} || []};
+        Slim::Utils::Alarm->addPlaylists($group->{type}, \@items) if @items;
+    }
+}
+
+sub _alarm_display {
+    my ($client, $groups) = @_;
+    my @out;
+    for my $group (@{$groups || []}) {
+        my @items;
+        for my $item (@{$group->{items} || []}) {
+            my $title = $item->{title} || '';
+            $title = cstring($client, $1) if $title =~ /^\{(.*)\}$/;
+            push @items, { title => $title, url => $item->{url} };
+        }
+        push @out, { type => $group->{type}, items => \@items } if @items;
+    }
+    return \@out;
+}
+
+sub _alarm_groups {
+    my $client = shift;
+    my $account = __PACKAGE__->alarmAccountId($client);
+    my $cached = $ALARM_MENU{$account};
+    if (!$cached || (time() - ($cached->{at} || 0)) > 900) {
+        _refresh_alarm_playlists($client);
+    }
+    my $label = sourceLabel();
+    my @groups = ({
+        type  => $label . ': ' . cstring($client, 'PLUGIN_YOUTUBEMUSIC_HOME'),
+        items => [
+            { title => '{PLUGIN_YOUTUBEMUSIC_FEED}', url => 'ytm-alarm://feed' },
+            { title => '{PLUGIN_YOUTUBEMUSIC_RANDOM}', url => 'ytm-alarm://random' },
+        ],
+    });
+    return \@groups unless $cached;
+    if ($cached->{playlists} && @{$cached->{playlists}}) {
+        push @groups, {
+            type  => $label . ': ' . cstring($client, 'PLUGIN_YOUTUBEMUSIC_PLAYLISTS'),
+            items => $cached->{playlists},
+        };
+    }
+    for my $mood (@{$cached->{moods} || []}) {
+        my $params = uri_escape_utf8($mood->{params} || '');
+        next if $params eq '';
+        my @items = ({
+            title => '{PLUGIN_YOUTUBEMUSIC_RANDOM_PLAYLIST}',
+            url   => "ytm-alarm://mood/$params/random",
+        });
+        for my $pl (@{$mood->{playlists} || []}) {
+            next unless $pl->{browseId};
+            push @items, {
+                title => $pl->{title} || 'Playlist',
+                url   => "ytm-alarm://mood/$params/" . uri_escape_utf8($pl->{browseId}),
+            };
+        }
+        my $section = $mood->{section} || cstring($client, 'PLUGIN_YOUTUBEMUSIC_MOODS');
+        push @groups, {
+            type  => $label . ': ' . $section . ' / ' . ($mood->{name} || ''),
+            items => \@items,
+        };
+    }
+    return \@groups;
+}
+
+sub _mood_categories {
+    my $sections = shift;
+    my @cats;
+    return @cats unless ref $sections eq 'ARRAY';
+    for my $section (@{$sections}) {
+        next unless ref $section eq 'HASH';
+        my $section_title = $section->{title} || '';
+        for my $item (@{$section->{items} || []}) {
+            next unless ref $item eq 'HASH' && $item->{params};
+            push @cats, {
+                section => $section_title,
+                name    => $item->{title} || 'Category',
+                params  => $item->{params},
+            };
+            return @cats if @cats >= 60;
+        }
+    }
+    return @cats;
+}
+
+sub _load_mood_playlists {
+    my ($account, $cats, $index, $loaded, $done) = @_;
+    if ($index >= @{$cats || []}) {
+        return $done->($loaded);
+    }
+    my $cat = $cats->[$index];
+    my $path = '/browse/mood_category?browseId=FEmusic_moods_and_genres_category&params='
+        . uri_escape_utf8($cat->{params});
+    Plugins::YouTubeMusic::API->accountGet($path, $account, sub {
+        my $data = shift;
+        my @items;
+        if (ref $data eq 'ARRAY') {
+            for my $section (@{$data}) {
+                next unless ref $section eq 'HASH';
+                for my $item (@{$section->{items} || []}) {
+                    next unless ref $item eq 'HASH' && $item->{browseId};
+                    push @items, {
+                        title    => $item->{title} || 'Playlist',
+                        browseId => $item->{browseId},
+                    };
                 }
-                next unless _system_playlist($shelf, $title);
-                $push->($title, "ytmplaylist://$item->{browseId}", \@system);
             }
         }
-    }
-    if (ref $library eq 'ARRAY') {
-        for my $pl (@{$library}) {
-            next unless ref $pl eq 'HASH';
-            if (($pl->{title} || '') =~ /recap|replay|r[eé]cap/i) {
-                $recap = 1;
-            }
-        }
-    }
-    if ($recap && !$seen{'ytmplaylist://recap'}++) {
-        splice @items, 1, 0, { title => '{PLUGIN_YOUTUBEMUSIC_RECAP}', url => 'ytmplaylist://recap' };
-    }
-    push @items, @system;
-    if (ref $library eq 'ARRAY') {
-        for my $pl (@{$library}) {
-            next unless ref $pl eq 'HASH' && $pl->{browseId};
-            $push->($pl->{title} || 'Playlist', "ytmplaylist://$pl->{browseId}", \@items);
-        }
-    }
-    return \@items;
+        push @{$loaded}, { %{$cat}, playlists => \@items } if @items;
+        _load_mood_playlists($account, $cats, $index + 1, $loaded, $done);
+    });
 }
 
 sub _refresh_alarm_playlists {
     my $hint = shift;
-    return if $ALARM_BUSY;
-    my $force = blessed($hint) && $hint->isa('Slim::Player::Client');
-    return if !$force && $ALARM_AT && (Time::HiRes::time() - $ALARM_AT) < 180;
-    Slim::Utils::Timers::killTimers(__PACKAGE__, \&_refresh_alarm_playlists);
-    my $account = _alarm_account($hint);
-    unless ($account) {
-        _schedule_alarm_playlists(20) if ++$ALARM_TRIES <= 5;
-        return;
-    }
-    $ALARM_BUSY = 1;
+    my $client = _alarm_client($hint);
+    my $account = __PACKAGE__->alarmAccountId($client);
+    return if $ALARM_BUSY{$account};
+    $ALARM_BUSY{$account} = 1;
     Plugins::YouTubeMusic::API->accountGet('/library/playlists', $account, sub {
         my $library = shift;
-        Plugins::YouTubeMusic::API->accountGet('/browse/home', $account, sub {
-            my $home = shift;
-            $ALARM_BUSY = 0;
-            if (!defined $library && !defined $home) {
-                _schedule_alarm_playlists(15) if ++$ALARM_TRIES <= 5;
-                return;
-            }
-            $ALARM_TRIES = 0;
-            $ALARM_AT = Time::HiRes::time();
-            my $items = _alarm_items($library, $home);
-            Slim::Utils::Alarm->addPlaylists('PLUGIN_YOUTUBEMUSIC', $items) if @{$items};
-            $log->info('Registered ' . scalar(@{$items}) . ' YouTube Music alarm playlists');
+        Plugins::YouTubeMusic::API->accountGet('/browse/moods', $account, sub {
+            my $moods = shift;
+            my @cats = _mood_categories($moods);
+            _load_mood_playlists($account, \@cats, 0, [], sub {
+                my $loaded = shift || [];
+                my @playlist_items = (
+                    { title => '{PLUGIN_YOUTUBEMUSIC_LIKED}', url => 'ytm-alarm://liked' },
+                );
+                my %seen;
+                if (ref $library eq 'ARRAY') {
+                    for my $pl (@{$library}) {
+                        next unless ref $pl eq 'HASH' && $pl->{browseId};
+                        my $url = 'ytm-alarm://playlist/' . uri_escape_utf8($pl->{browseId});
+                        next if $seen{$url}++;
+                        push @playlist_items, {
+                            title => $pl->{title} || 'Playlist',
+                            url   => $url,
+                        };
+                    }
+                }
+                $ALARM_MENU{$account} = {
+                    at        => time(),
+                    playlists => \@playlist_items,
+                    moods     => $loaded,
+                };
+                delete $ALARM_BUSY{$account};
+                $log->info(
+                    'Alarm menu for ' . ($account || 'anonymous')
+                    . ': ' . scalar(@playlist_items) . ' playlists, '
+                    . scalar(@{$loaded}) . ' moods'
+                );
+            });
         });
     });
 }

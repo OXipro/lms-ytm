@@ -38,6 +38,12 @@ sub handler {
         my $bitrate = $paramRef->{pref_bitrate} // '';
         $bitrate = '' unless $bitrate =~ /^(?:192|320)$/;
         $prefs->client($client)->set('bitrate', $bitrate);
+        my $alarm = $paramRef->{pref_alarmAccount} // '';
+        if ($alarm eq '' || $accounts->{$alarm}) {
+            $prefs->client($client)->set('alarmAccount', $alarm);
+        }
+        require Plugins::YouTubeMusic::Plugin;
+        Plugins::YouTubeMusic::Plugin::_refresh_alarm_playlists($client);
     }
 
     if ($client) {
@@ -58,6 +64,7 @@ sub handler {
         $paramRef->{serverAccount} = $prefs->get('activeAccount') || '';
         $paramRef->{streamFormat} = $prefs->client($client)->get('streamFormat') || 'auto';
         $paramRef->{bitrate} = $prefs->client($client)->get('bitrate') || '';
+        $paramRef->{alarmAccount} = $prefs->client($client)->get('alarmAccount') || '';
     }
 
     return $class->SUPER::handler($client, $paramRef, $callback, $httpClient, $response);
