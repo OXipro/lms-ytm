@@ -11,6 +11,7 @@ package Plugins::YouTubeMusic::PlaylistProtocolHandler;
 use strict;
 use warnings;
 
+use Slim::Player::Playlist;
 use Slim::Utils::Log;
 use Plugins::YouTubeMusic::API;
 use Plugins::YouTubeMusic::ProtocolHandler;
@@ -162,8 +163,20 @@ sub _emit_tracks {
         }
     }
 
+    _mix($client, \@urls);
     $log->info("Exploded playlist $label into " . scalar(@urls) . " tracks");
     $callback->(\@urls);
+}
+
+sub _mix {
+    my ($client, $urls) = @_;
+    return if !$client || !$urls || @$urls < 2;
+    my $mode = eval { Slim::Player::Playlist::shuffle($client) } || 0;
+    return if !$mode;
+    for (my $i = $#$urls; $i > 0; $i--) {
+        my $j = int(rand($i + 1));
+        @{$urls}[$i, $j] = @{$urls}[$j, $i];
+    }
 }
 
 1;
