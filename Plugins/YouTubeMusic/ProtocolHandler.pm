@@ -516,7 +516,9 @@ sub _display_album {
     $album =~ s/^\|\s*//;
     $album =~ s/\s*\|\s*\Q$label\E\s*$//;
     $album =~ s/\s*\|\s*YouTube Music\s*$//;
-    return $album ne '' ? "$album | $label" : $label;
+    $album =~ s/^\s+|\s+$//g;
+    return $label if $album eq '' || $album eq $label || $album eq 'YouTube Music';
+    return "$album | $label";
 }
 
 sub getMetadataFor {
