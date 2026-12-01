@@ -502,7 +502,22 @@ sub _fetch_metadata {
     }, $client);
 }
 
-# ── getMetadataFor (called when building Now Playing info) ────────────────────
+sub _source_label {
+    my $label = eval { Plugins::YouTubeMusic::Plugin->sourceLabel } || '';
+    $label =~ s/^\s+|\s+$//g;
+    return $label || 'YouTube Music';
+}
+
+sub _display_album {
+    my ($album, $label) = @_;
+    $album = '' if !defined $album;
+    $label ||= _source_label();
+    $album =~ s/^\s+|\s+$//g;
+    $album =~ s/^\|\s*//;
+    $album =~ s/\s*\|\s*\Q$label\E\s*$//;
+    $album =~ s/\s*\|\s*YouTube Music\s*$//;
+    return $album ne '' ? "$album | $label" : $label;
+}
 
 sub getMetadataFor {
     my ($class, $client, $url) = @_;
@@ -518,13 +533,14 @@ sub getMetadataFor {
     $cached = $_metadata_cache{$vid};
 
     my $secs = $cached ? _secs($cached->{duration}) : 0;
+    my $label = _source_label();
     my %meta  = (
-        title   => ($cached && $cached->{title})  ? $cached->{title}  : "YouTube Music - $vid",
+        title   => ($cached && $cached->{title})  ? $cached->{title}  : "$label - $vid",
         artist  => ($cached && $cached->{artist}) ? $cached->{artist} : '',
-        album   => ($cached && $cached->{album}) ? $cached->{album} : ' | YouTube Music',
+        album   => _display_album($cached ? $cached->{album} : '', $label),
         cover   => ($cached && $cached->{cover})  ? $cached->{cover}
                     : Plugins::YouTubeMusic::Plugin->_pluginDataFor('icon'),
-        type    => 'YouTube Music',
+        type    => $label,
         bitrate => '192k CBR',
         duration => $secs > 0 ? $secs : undef,
     );

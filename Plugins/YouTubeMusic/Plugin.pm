@@ -458,6 +458,13 @@ sub _ytm_icon {
         || 'plugins/YouTubeMusic/html/images/YouTubeMusic_svg.png';
 }
 
+sub sourceLabel {
+    my $label = $prefs->get('sourceLabel') || '';
+    $label =~ s/^\s+|\s+$//g;
+    $label = substr($label, 0, 24);
+    return $label || 'YouTube Music';
+}
+
 sub _globalSearch {
     my ( $client, $callback, $params ) = @_;
     $params = {} unless ref($params) eq 'HASH';

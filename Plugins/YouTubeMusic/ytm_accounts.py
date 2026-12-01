@@ -1538,6 +1538,22 @@ def _song_cache_get(video_id):
     return hit[1], True
 
 
+def _watch_track(yt, video_id):
+    try:
+        data = yt.get_watch_playlist(videoId=video_id, limit=1)
+    except Exception:
+        logging.debug("Watch playlist metadata failed for %s", video_id, exc_info=True)
+        return {}
+    for track in data.get("tracks") or []:
+        if not isinstance(track, dict):
+            continue
+        if track.get("videoId") != video_id:
+            continue
+        mapped = map_item(track if track.get("resultType") else {**track, "resultType": "song"})
+        return mapped if isinstance(mapped, dict) else {}
+    return {}
+
+
 def song_info(account_id, video_id):
     if not video_id:
         return None
@@ -1569,12 +1585,19 @@ def song_info(account_id, video_id):
             duration = 0
         if not details.get("title") and not details.get("videoId"):
             return None
+        artist = details.get("author") or ""
+        album = ""
+        watched = _watch_track(yt, video_id)
+        if watched.get("artist"):
+            artist = watched["artist"]
+        if watched.get("album"):
+            album = watched["album"]
         return {
-            "title": details.get("title") or "",
-            "artist": details.get("author") or "",
-            "album": "",
+            "title": details.get("title") or watched.get("title") or "",
+            "artist": artist,
+            "album": album,
             "duration": duration,
-            "thumbnail": _thumb(thumbs),
+            "thumbnail": _thumb(thumbs) or watched.get("thumbnail") or "",
             "videoId": details.get("videoId") or video_id,
         }
 
