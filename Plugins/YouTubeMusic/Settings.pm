@@ -87,6 +87,10 @@ sub handler {
         $label =~ s/^\s+|\s+$//g;
         $label = substr($label, 0, 24);
         $prefs->set('sourceLabel', $label);
+        my $history_limit = int($params->{pref_searchHistoryLimit} || 30);
+        $history_limit = 30 if $history_limit < 1;
+        $history_limit = 100 if $history_limit > 100;
+        $prefs->set('searchHistoryLimit', $history_limit);
         my $active = $params->{pref_activeAccount} // '';
         my $accounts = $prefs->get('accounts') || {};
         $active = '' unless $active eq '' || $accounts->{$active};
@@ -160,6 +164,7 @@ sub handler {
     $params->{pref_disable_node_worker} = $params->{disable_node_worker} ? 1 : 0;
     $params->{shareCookiesWithYtdlp} = $prefs->get('shareCookiesWithYtdlp') ? 1 : 0;
     $params->{sourceLabel} = $prefs->get('sourceLabel') || '';
+    $params->{searchHistoryLimit} = $prefs->get('searchHistoryLimit') || 30;
     my $accounts = $prefs->get('accounts') || {};
     my $index = Plugins::YouTubeMusic::Plugin->accountIndex();
     my @accountList;

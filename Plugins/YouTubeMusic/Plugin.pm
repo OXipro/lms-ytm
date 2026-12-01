@@ -50,6 +50,8 @@ sub initPlugin {
         player_client          => 'auto',
         autoplay               => 1,
         sourceLabel            => '',
+        searchHistoryLimit     => 30,
+        searchHistory          => {},
     });
     $class->_write_share_flag();
 
@@ -789,6 +791,7 @@ sub _search_dispatch {
     unless ($query) {
         return _search_menu($client, $callback);
     }
+    _remember_search($client, $query);
 
     my @type_menus = map {
         my ($key, $label, $icon) = @$_;
@@ -1542,8 +1545,68 @@ sub _save_queue {
     }, $client);
 }
 
+sub _history_limit {
+    my $limit = int($prefs->get('searchHistoryLimit') || 30);
+    $limit = 30 if $limit < 1;
+    $limit = 100 if $limit > 100;
+    return $limit;
+}
+
+sub _search_account {
+    my ($client) = @_;
+    my $id = Plugins::YouTubeMusic::API->accountId($client);
+    return $id || '-';
+}
+
+sub _local_searches {
+    my ($client) = @_;
+    my $all = $prefs->get('searchHistory') || {};
+    my $rows = $all->{_search_account($client)} || [];
+    my @texts;
+    for my $row (@{$rows}) {
+        next unless ref $row eq 'HASH' && $row->{text};
+        push @texts, $row->{text};
+    }
+    return \@texts;
+}
+
+sub _remember_search {
+    my ($client, $query) = @_;
+    return if !defined $query || $query eq '';
+    $query = substr($query, 0, 200);
+    my $id = _search_account($client);
+    my $all = $prefs->get('searchHistory') || {};
+    my $rows = $all->{$id} || [];
+    $rows = [ grep { ref $_ eq 'HASH' && lc($_->{text} || '') ne lc($query) } @{$rows} ];
+    unshift @{$rows}, { text => $query };
+    my $limit = _history_limit();
+    splice @{$rows}, $limit if @{$rows} > $limit;
+    $all->{$id} = $rows;
+    $prefs->set('searchHistory', $all);
+}
+
+sub _history_row {
+    my ($client, $text, $token) = @_;
+    my %item = (
+        name        => $text,
+        url         => \&_search_dispatch,
+        passthrough => [{ query => $text }],
+        type        => 'link',
+    );
+    if ($token) {
+        $item{items} = [{
+            name        => cstring($client, 'PLUGIN_YOUTUBEMUSIC_REMOVE_SEARCH'),
+            url         => \&_forget_search,
+            passthrough => [{ feedbackToken => $token }],
+            type        => 'link',
+        }];
+    }
+    return \%item;
+}
+
 sub _search_menu {
     my ($client, $cb) = @_;
+    my $limit = _history_limit();
     my @items = (
         _menu_row(
             $client,
@@ -1553,6 +1616,12 @@ sub _search_menu {
             type => 'search',
         ),
     );
+    my %seen;
+    for my $text (@{_local_searches($client)}) {
+        next if $seen{lc $text}++;
+        push @items, _history_row($client, $text);
+        last if @items > $limit;
+    }
     unless (Plugins::YouTubeMusic::API->accountId($client)) {
         return $cb->({ items => \@items });
     }
@@ -1560,22 +1629,10 @@ sub _search_menu {
         my $rows = shift;
         if (ref $rows eq 'ARRAY') {
             for my $row (@{$rows}) {
+                last if @items > $limit;
                 next unless ref $row eq 'HASH' && $row->{text} && $row->{fromHistory};
-                my %item = (
-                    name        => $row->{text},
-                    url         => \&_search_dispatch,
-                    passthrough => [{ query => $row->{text} }],
-                    type        => 'link',
-                );
-                if ($row->{feedbackToken}) {
-                    $item{items} = [{
-                        name        => cstring($client, 'PLUGIN_YOUTUBEMUSIC_REMOVE_SEARCH'),
-                        url         => \&_forget_search,
-                        passthrough => [{ feedbackToken => $row->{feedbackToken} }],
-                        type        => 'link',
-                    }];
-                }
-                push @items, \%item;
+                next if $seen{lc $row->{text}}++;
+                push @items, _history_row($client, $row->{text}, $row->{feedbackToken});
             }
         }
         $cb->({ items => \@items });

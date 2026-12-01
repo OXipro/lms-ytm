@@ -46,6 +46,12 @@ PLUGIN_YOUTUBEMUSIC_SOURCE_LABEL
 PLUGIN_YOUTUBEMUSIC_SOURCE_LABEL_DESC
 	EN	Short name shown on players and in alarm menus. Leave empty for YouTube Music. YTM or YT-Music fits a small screen.
 
+PLUGIN_YOUTUBEMUSIC_SEARCH_HISTORY_LIMIT
+	EN	Search history
+
+PLUGIN_YOUTUBEMUSIC_SEARCH_HISTORY_LIMIT_DESC
+	EN	How many recent searches to keep for each account.
+
 PLUGIN_YOUTUBEMUSIC_PROXY_PORT
 	EN	Proxy Port
 
