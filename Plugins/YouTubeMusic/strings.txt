@@ -40,6 +40,12 @@ PLUGIN_YOUTUBEMUSIC_VIDEOS
 PLUGIN_YOUTUBEMUSIC_SETTINGS
 	EN	YouTube Music Settings
 
+PLUGIN_YOUTUBEMUSIC_SOURCE_LABEL
+	EN	Player label
+
+PLUGIN_YOUTUBEMUSIC_SOURCE_LABEL_DESC
+	EN	Short name shown on players and in alarm menus. Leave empty for YouTube Music. YTM or YT-Music fits a small screen.
+
 PLUGIN_YOUTUBEMUSIC_PROXY_PORT
 	EN	Proxy Port
 

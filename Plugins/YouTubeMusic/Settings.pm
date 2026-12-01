@@ -83,6 +83,10 @@ sub handler {
         $prefs->set('log_path',    $params->{pref_log_path}    // $params->{log_path}    // '');
         $prefs->set('disable_node_worker', $params->{pref_disable_node_worker} ? 1 : 0);
         $prefs->set('shareCookiesWithYtdlp', $params->{pref_shareCookiesWithYtdlp} ? 1 : 0);
+        my $label = $params->{pref_sourceLabel} // '';
+        $label =~ s/^\s+|\s+$//g;
+        $label = substr($label, 0, 24);
+        $prefs->set('sourceLabel', $label);
         my $active = $params->{pref_activeAccount} // '';
         my $accounts = $prefs->get('accounts') || {};
         $active = '' unless $active eq '' || $accounts->{$active};
@@ -155,6 +159,7 @@ sub handler {
     $params->{disable_node_worker} = $prefs->get('disable_node_worker') // 0;
     $params->{pref_disable_node_worker} = $params->{disable_node_worker} ? 1 : 0;
     $params->{shareCookiesWithYtdlp} = $prefs->get('shareCookiesWithYtdlp') ? 1 : 0;
+    $params->{sourceLabel} = $prefs->get('sourceLabel') || '';
     my $accounts = $prefs->get('accounts') || {};
     my $index = Plugins::YouTubeMusic::Plugin->accountIndex();
     my @accountList;

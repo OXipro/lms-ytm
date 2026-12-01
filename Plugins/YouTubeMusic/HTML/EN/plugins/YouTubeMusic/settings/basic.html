@@ -1,6 +1,10 @@
 [% pagetitle = 'PLUGIN_YOUTUBEMUSIC_SETTINGS' %]
 [% PROCESS settings/header.html %]
 
+  [% WRAPPER setting title="PLUGIN_YOUTUBEMUSIC_SOURCE_LABEL" desc="PLUGIN_YOUTUBEMUSIC_SOURCE_LABEL_DESC" %]
+    <input type="text" class="stdedit" name="pref_sourceLabel" id="pref_sourceLabel" value="[% sourceLabel | html %]" size="24" maxlength="24" />
+  [% END %]
+
   [% WRAPPER setting title="YouTube Music account" desc="A free YouTube Music login is enough for Home, library, history, and moods. Playback does not use that login unless you enable the cookie switch below. Authentication follows ytmusicapi: paste the request headers of a logged-in POST to music.youtube.com/youtubei/v1/browse (Firefox: copy request headers; Chrome: copy the cookie, x-goog-authuser, and authorization lines), or paste a Netscape cookies.txt exported while logged in to music.youtube.com. The cookie must contain __Secure-3PAPISID. If you use more than one Google account in the same browser, set Auth user to the X-Goog-AuthUser index (usually 0). Credentials stay on this server, mode 0600, and are not written to the plugin log. OAuth device-login does not unlock library playback here." %]
     [% IF accountImportStatus %]
       <p><strong>[% accountImportStatus | html %]</strong></p>
