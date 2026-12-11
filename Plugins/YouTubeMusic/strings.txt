@@ -257,4 +257,4 @@ PLUGIN_YOUTUBEMUSIC_PLAYER_CLIENT
 	EN	YouTube client
 
 PLUGIN_YOUTUBEMUSIC_PLAYER_CLIENT_DESC
-	EN	How yt-dlp asks YouTube for the audio. Auto tries Android, the website, iOS, then TV, and falls back to a combined stream when YouTube offers no separate audio. Pick one client if a track never starts. Changing this does not require a new login.
+	EN	How yt-dlp asks YouTube for the audio. Auto uses the clients shipped with yt-dlp (TV Samsung, then visionOS) and falls back to TV downgraded, Web Safari, mobile web, and embedded web. Android, Web, iOS, and the old TV client currently return no audio. Pick one client if a track never starts. Changing this does not require a new login.

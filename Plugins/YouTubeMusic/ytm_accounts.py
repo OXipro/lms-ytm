@@ -1137,8 +1137,11 @@ def mood_category(account_id, params):
     def run(yt):
         try:
             playlists = yt.get_mood_playlists(params)
-        except Exception:
-            logging.warning("get_mood_playlists failed, parsing the shelf directly")
+        except Exception as exc:
+            logging.warning(
+                "get_mood_playlists failed (%s), parsing the shelf directly",
+                _exc_brief(exc),
+            )
             playlists = _mood_playlists(yt, params)
         items = _map_many(playlists)
         return [{"title": "Playlists", "items": items}] if items else []

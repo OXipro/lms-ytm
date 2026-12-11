@@ -54,7 +54,7 @@ sub streamQuery {
     push @parts, 'codec=' . uri_escape_utf8($fmt) if $fmt && $fmt ne 'auto';
     push @parts, 'bitrate=' . uri_escape_utf8($bitrate) if $bitrate;
     my $player_client = $prefs->get('player_client') || 'auto';
-    $player_client = 'auto' unless $player_client =~ /^(?:auto|tv|android|web|ios|mweb|web_embedded)$/;
+    $player_client = 'auto' unless $player_client =~ /^(?:auto|tv_samsung|visionos|tv_downgraded|web_safari|mweb|web_embedded|tv|android|web|ios)$/;
     push @parts, 'player=' . uri_escape_utf8($player_client);
     return '?' . join('&', @parts);
 }

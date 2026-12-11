@@ -40,6 +40,7 @@ import time
 import tempfile
 import os
 import threading
+from collections import deque
 
 _CACHE = {}
 _CACHE_TTL = 120  # seconds
@@ -1378,47 +1379,123 @@ def download_node():
         logging.exception("Failed to download Node.js")
         return False, str(e)
 
-def _install_ytdlp_ejs():
-    """Install yt-dlp-ejs into BIN_DIR if not already present."""
-    ejs_marker = os.path.join(BIN_DIR, "yt_dlp_ejs")
-    if os.path.exists(ejs_marker):
-        # Verify it's actually importable (Windows permission check)
+def _version_tuple(text):
+    return tuple(int(part) for part in re.findall(r"\d+", text or ""))
+
+
+_MIN_EJS = (0, 9, 0)
+_MIN_YTMUSICAPI = (1, 12, 4)
+_LOG_LINES = deque(maxlen=400)
+_LOG_LOCK = threading.Lock()
+_RUNTIME = {"ytmusicapi": "", "ytdlp": "", "log_file": ""}
+
+
+def _redact(text):
+    return re.sub(
+        r"(?i)((?:authorization|cookie|x-goog-authuser|sapisid|"
+        r"__secure-[a-z0-9-]+|visitor_info1_live)\s*[:=]\s*)\S+",
+        r"\1[redacted]",
+        text or "",
+    )
+
+
+class _MemoryLog(logging.Handler):
+    def emit(self, record):
         try:
-            sys.path.insert(0, BIN_DIR)
-            import yt_dlp_ejs
+            line = _redact(self.format(record))
+        except Exception:
+            return
+        with _LOG_LOCK:
+            _LOG_LINES.append(line)
+
+
+def _log_proxy_request(path, qs, elapsed, failed):
+    if path.startswith(("/stream/", "/logs", "/ping", "/paths", "/ytdlp_status", "/ffmpeg_status", "/codec")):
+        return
+    watched = path.startswith((
+        "/song", "/browse", "/prefetch", "/playlist", "/search",
+        "/album", "/artist", "/radio", "/library", "/history",
+    ))
+    if watched:
+        if elapsed < 1 and not failed:
+            return
+    elif elapsed < 2 and not failed:
+        return
+    video_id = (qs.get("videoId") or [""])[0]
+    extra = f" video={video_id}" if video_id else ""
+    message = "proxy %s%s %.1fs%s"
+    args = (path, extra, elapsed, " failed" if failed else "")
+    if failed or elapsed >= 8:
+        logging.warning(message, *args)
+    else:
+        logging.info(message, *args)
+
+
+def _dist_version(dist_name):
+    prefix = dist_name.replace("-", "_") + "-"
+    try:
+        names = os.listdir(BIN_DIR)
+    except OSError:
+        return ""
+    versions = []
+    for name in names:
+        if not name.startswith(prefix) or not name.endswith(".dist-info"):
+            continue
+        versions.append(name[len(prefix):-len(".dist-info")])
+    if not versions:
+        return ""
+    versions.sort(key=_version_tuple)
+    return versions[-1]
+
+
+def _install_ytdlp_ejs():
+    """Install yt-dlp-ejs into BIN_DIR, upgrading anything older than 0.9.0."""
+    ejs_marker = os.path.join(BIN_DIR, "yt_dlp_ejs")
+    current = _dist_version("yt-dlp-ejs") if os.path.isdir(ejs_marker) else ""
+    if current and _version_tuple(current) >= _MIN_EJS:
+        try:
+            if BIN_DIR not in sys.path:
+                sys.path.insert(0, BIN_DIR)
+            import yt_dlp_ejs  # noqa: F401
+            logging.info("yt-dlp-ejs %s", current)
             return True
         except ImportError:
-            logging.warning("yt_dlp_ejs directory exists but not importable, reinstalling")
-            import shutil
-            try:
-                shutil.rmtree(ejs_marker)
-            except Exception:
-                pass
-    # Try pip first
+            logging.warning("yt-dlp-ejs %s is not importable, reinstalling", current)
+    elif current:
+        logging.warning("yt-dlp-ejs %s is older than 0.9.0, upgrading", current)
+    else:
+        logging.info("Installing yt-dlp-ejs")
+    if os.path.isdir(ejs_marker):
+        shutil.rmtree(ejs_marker, ignore_errors=True)
+    for name in list(os.listdir(BIN_DIR)) if os.path.isdir(BIN_DIR) else []:
+        if name.startswith("yt_dlp_ejs-") and name.endswith(".dist-info"):
+            shutil.rmtree(os.path.join(BIN_DIR, name), ignore_errors=True)
+    ok, err = _pip_install_target("yt-dlp-ejs>=0.9.0", BIN_DIR)
+    if ok:
+        logging.info("yt-dlp-ejs %s installed to %s", _dist_version("yt-dlp-ejs") or "0.9", BIN_DIR)
+        return True
+    if err:
+        logging.warning("yt-dlp-ejs pip: %s", err[-800:])
     try:
-        import subprocess
-        result = subprocess.run(
-            [sys.executable, "-m", "pip", "install", "yt-dlp-ejs==0.8.0",
-             "--target", BIN_DIR, "--quiet", "--break-system-packages"],
-            capture_output=True, text=True, timeout=60
-        )
-        if result.returncode == 0:
-            logging.info("yt-dlp-ejs installed to %s", BIN_DIR)
-            return True
-        logging.warning("yt-dlp-ejs install failed: %s", result.stderr)
-    except Exception as e:
-        logging.warning("pip install failed: %s", e)
-    # Fallback: download wheel directly from PyPI
-    try:
-        import urllib.request, zipfile, io
-        wheel_url = "https://files.pythonhosted.org/packages/py3/y/yt_dlp_ejs/yt_dlp_ejs-0.8.0-py3-none-any.whl"
-        logging.info("Attempting direct wheel download for yt-dlp-ejs...")
+        import zipfile
+        import io
+        with urllib.request.urlopen("https://pypi.org/pypi/yt-dlp-ejs/json", timeout=30) as resp:
+            meta = json.load(resp)
+        wheel_url = ""
+        for item in meta.get("urls") or []:
+            if item.get("packagetype") == "bdist_wheel":
+                wheel_url = item.get("url") or ""
+                break
+        if not wheel_url:
+            logging.warning("yt-dlp-ejs has no wheel on PyPI")
+            return False
+        logging.info("Downloading yt-dlp-ejs wheel")
         with urllib.request.urlopen(wheel_url, timeout=60) as resp:
             wheel_data = resp.read()
         with zipfile.ZipFile(io.BytesIO(wheel_data)) as zf:
             zf.extractall(BIN_DIR)
         if os.path.exists(ejs_marker):
-            logging.info("yt-dlp-ejs installed via direct wheel download")
+            logging.info("yt-dlp-ejs %s installed via wheel", _dist_version("yt-dlp-ejs") or meta["info"]["version"])
             return True
         logging.warning("yt-dlp-ejs wheel extraction did not produce expected directory")
         return False
@@ -1526,7 +1603,6 @@ def _get_ydl():
                     'socket_timeout': 10,
                     'retries': 2,
                     'extractor_retries': 2,
-                    'extractor_args': {'youtube': {'player_client': ['web_embedded']}},
                     'cachedir': os.path.join(BIN_DIR, 'ytdlp_cache'),
                     'js_runtimes': js_runtimes,
                 }
@@ -1739,8 +1815,13 @@ def _safe_bitrate(value):
     return value if value in ("128", "192", "256", "320") else "192"
 
 
-_PLAYER_ORDER = ("android", "web", "ios", "tv")
-_PLAYER_CHOICES = ("auto",) + _PLAYER_ORDER + ("mweb", "web_embedded")
+# Auto leaves the client to the installed yt-dlp. As of 2026.12 that is
+# tv_samsung, then visionos. android, web, ios, and tv no longer return audio.
+_PLAYER_FALLBACK = "tv_downgraded,web_safari,mweb,web_embedded"
+_PLAYER_CHOICES = (
+    "auto", "tv_samsung", "visionos", "tv_downgraded", "web_safari",
+    "mweb", "web_embedded", "tv", "android", "web", "ios",
+)
 _auto_player = {"name": ""}
 _stream_errors = {}
 _prefetch_failed = {}
@@ -1753,11 +1834,15 @@ def _player_sequence(name):
     if name != "auto":
         return name, [name]
     winner = _auto_player.get("name") or ""
-    order = list(_PLAYER_ORDER)
-    if winner in order:
+    order = ["", _PLAYER_FALLBACK]
+    if winner in order and winner != order[0]:
         order.remove(winner)
         order.insert(0, winner)
     return "auto", order
+
+
+def _client_label(player_client):
+    return player_client or "default"
 
 
 def _drain_pipe(pipe, bucket):
@@ -1797,7 +1882,7 @@ def _stream_one(video_id, ytdlp, audio_codec, audio_format, audio_bitrate, cooki
         "--http-chunk-size", "1M",
         "-f", _STREAM_FORMAT,
         *(["--js-runtimes", f"node:{node}"] if node else ["--js-runtimes", "node"]),
-        "--extractor-args", f"youtube:player_client={player_client}",
+        *(["--extractor-args", f"youtube:player_client={player_client}"] if player_client else []),
         "--cache-dir", os.path.join(BIN_DIR, "ytdlp_cache"),
         "-o", "-",
         f"https://music.youtube.com/watch?v={video_id}",
@@ -1812,13 +1897,17 @@ def _stream_one(video_id, ytdlp, audio_codec, audio_format, audio_bitrate, cooki
     )
     ytdlp_proc.stdout.close()
     yerr, ferr = [], []
-    threading.Thread(target=_drain_pipe, args=(ytdlp_proc.stderr, yerr), daemon=True).start()
-    threading.Thread(target=_drain_pipe, args=(ffmpeg_proc.stderr, ferr), daemon=True).start()
+    written = 0
+    yerr_thread = threading.Thread(target=_drain_pipe, args=(ytdlp_proc.stderr, yerr), daemon=True)
+    ferr_thread = threading.Thread(target=_drain_pipe, args=(ffmpeg_proc.stderr, ferr), daemon=True)
+    yerr_thread.start()
+    ferr_thread.start()
     try:
         while True:
             chunk = ffmpeg_proc.stdout.read(32768)
             if not chunk:
                 break
+            written += len(chunk)
             yield chunk
     finally:
         for proc in (ffmpeg_proc, ytdlp_proc):
@@ -1834,12 +1923,22 @@ def _stream_one(video_id, ytdlp, audio_codec, audio_format, audio_bitrate, cooki
                     proc.kill()
                 except Exception:
                     pass
-        ytext = (yerr[0] if yerr else b"").decode("utf-8", "replace").strip()
-        ftext = (ferr[0] if ferr else b"").decode("utf-8", "replace").strip()
-        if ytext:
-            logging.warning("yt-dlp %s %s: %s", player_client, video_id, ytext[:400])
-        if ftext:
-            logging.warning("ffmpeg %s %s: %s", player_client, video_id, ftext[:400])
+        yerr_thread.join(timeout=1)
+        ferr_thread.join(timeout=1)
+        if written <= 0:
+            label = _client_label(player_client)
+            ytext = _redact((yerr[0] if yerr else b"").decode("utf-8", "replace").strip())
+            ftext = _redact((ferr[0] if ferr else b"").decode("utf-8", "replace").strip())
+            if ytext:
+                logging.warning("yt-dlp %s %s: %s", label, video_id, ytext[:800])
+            if "new_player_ytcfg" in ytext:
+                logging.warning(
+                    "yt-dlp Web client crashed on %s (new_player_ytcfg). "
+                    "Auto no longer asks for that client. Update yt-dlp if Web is selected in settings.",
+                    video_id,
+                )
+            if ftext:
+                logging.warning("ffmpeg %s %s: %s", label, video_id, ftext[:400])
 
 
 def stream_audio(video_id, codec=None, bitrate=None, cookiefile=None, player=None):
@@ -1851,6 +1950,13 @@ def stream_audio(video_id, codec=None, bitrate=None, cookiefile=None, player=Non
         raise RuntimeError("yt-dlp not found in PATH")
 
     mode, clients = _player_sequence(player)
+    logging.info(
+        "Audio %s yt-dlp %s player=%s try=%s",
+        video_id,
+        _RUNTIME.get("ytdlp") or "?",
+        mode,
+        ",".join(_client_label(name) for name in clients),
+    )
     notes = []
     for client_name in clients:
         written = 0
@@ -1861,16 +1967,16 @@ def stream_audio(video_id, codec=None, bitrate=None, cookiefile=None, player=Non
                 written += len(chunk)
                 yield chunk
         except Exception as exc:
-            notes.append(f"{client_name}: {exc}")
-            logging.warning("Stream %s via %s failed: %s", video_id, client_name, exc)
+            notes.append(f"{_client_label(client_name)}: {exc}")
+            logging.warning("Stream %s via %s failed: %s", video_id, _client_label(client_name), exc)
             continue
         if written > 0:
             if mode == "auto":
                 _auto_player["name"] = client_name
             _stream_errors.pop(video_id, None)
-            logging.warning("Audio %s via %s (%d bytes)", video_id, client_name, written)
+            logging.info("Audio %s via %s (%d bytes)", video_id, _client_label(client_name), written)
             return
-        notes.append(f"{client_name}: no audio")
+        notes.append(f"{_client_label(client_name)}: no audio")
     message = "; ".join(notes)[:500] or "no audio"
     _stream_errors[video_id] = message
     logging.warning("No audio for %s player=%s: %s", video_id, mode, message)
@@ -1960,14 +2066,23 @@ def _catalog(name, account, *args, refresh=False):
         hit = _FEED_CACHE.get(key)
         if hit and hit[0] > now:
             return hit[1]
+    started = time.monotonic()
     try:
         import ytm_accounts
         if not ytm_accounts.ready():
+            logging.warning("catalog %s skipped: ytmusicapi is not ready", name)
             return None
         result = getattr(ytm_accounts, name)(account, *args)
     except Exception:
         logging.exception("ytmusicapi %s failed", name)
+        logging.warning(
+            "catalog %s account=%s failed after %.1fs",
+            name, account or "anon", time.monotonic() - started,
+        )
         return None
+    elapsed = time.monotonic() - started
+    if elapsed >= 3:
+        logging.info("catalog %s account=%s %.1fs", name, account or "anon", elapsed)
     if isinstance(result, dict) and result.get("error"):
         if result.get("authExpired"):
             _drop_account_feeds(account)
@@ -2076,6 +2191,8 @@ class _Handler(BaseHTTPRequestHandler):
             return qs.get(key, [default])[0]
 
         path = parsed.path.rstrip("/")
+        started = time.monotonic()
+        failed = False
         try:
             if path == "/ping":
                 self._send_json({"status": "ok"})
@@ -2220,6 +2337,15 @@ class _Handler(BaseHTTPRequestHandler):
                     'node': node,
                     'log_file': log_file_path,
                     'override_valid': override_valid,
+                })
+            elif path == "/logs":
+                with _LOG_LOCK:
+                    lines = list(_LOG_LINES)
+                self._send_json({
+                    "lines": lines,
+                    "log_file": _RUNTIME.get("log_file") or "",
+                    "ytmusicapi": _RUNTIME.get("ytmusicapi") or _ytmusicapi_version(),
+                    "ytdlp": _RUNTIME.get("ytdlp") or "",
                 })
 
             elif path == "/update_ytdlp":
@@ -2420,13 +2546,18 @@ class _Handler(BaseHTTPRequestHandler):
             else:
                 self._error(f"Unknown endpoint: {path}", 404)
         except urllib.error.HTTPError as exc:
+            failed = True
             logging.error("Upstream HTTP %s: %s", exc.code, exc.reason)
             self._error(f"Upstream HTTP {exc.code}: {exc.reason}", 502)
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            failed = True
             logging.debug("Client closed %s", self.path)
         except Exception:
+            failed = True
             logging.exception("Proxy error on %s", self.path)
             self._error("Internal proxy error", 500)
+        finally:
+            _log_proxy_request(path, qs, time.monotonic() - started, failed)
 
 def _pip_install_target(package, dest):
     """Install a PyPI package into dest. Debian PEP 668 blocks pip --user."""
@@ -2458,34 +2589,74 @@ def _pip_install_target(package, dest):
     return False, last
 
 
+def _ytmusicapi_version():
+    try:
+        import ytmusicapi
+        return str(getattr(ytmusicapi, "__version__", "") or "")
+    except Exception:
+        return ""
+
+
+def _drop_ytmusicapi_modules():
+    for name in list(sys.modules):
+        if name == "ytmusicapi" or name.startswith("ytmusicapi."):
+            del sys.modules[name]
+
+
 def _ensure_ytmusicapi():
     if PYTHON_DIR not in sys.path:
         sys.path.insert(0, PYTHON_DIR)
-    try:
-        import ytmusicapi  # noqa: F401
+    current = _ytmusicapi_version()
+    if current and _version_tuple(current) >= _MIN_YTMUSICAPI:
+        logging.info("ytmusicapi %s", current)
+        _RUNTIME["ytmusicapi"] = current
         return True
-    except ImportError:
-        pass
-    logging.warning("Installing ytmusicapi for %s into %s", sys.executable, PYTHON_DIR)
-    _ok, err = _pip_install_target("ytmusicapi", PYTHON_DIR)
-    if not _ok and err:
+    logging.warning(
+        "ytmusicapi %s is older than 1.12.4; upgrading into %s",
+        current or "missing", PYTHON_DIR,
+    )
+    ok, err = _pip_install_target("ytmusicapi>=1.12.4", PYTHON_DIR)
+    if not ok and err:
         logging.warning("ytmusicapi pip: %s", err[-800:])
     import importlib
     importlib.invalidate_caches()
+    _drop_ytmusicapi_modules()
     if PYTHON_DIR not in sys.path:
         sys.path.insert(0, PYTHON_DIR)
     try:
-        import ytmusicapi  # noqa: F401
-        logging.info("ytmusicapi ready")
+        fresh = _ytmusicapi_version()
+        if not fresh:
+            raise ImportError(err or "ytmusicapi import failed")
+        logging.info("ytmusicapi %s", fresh)
+        _RUNTIME["ytmusicapi"] = fresh
+        if current and _version_tuple(fresh) < _MIN_YTMUSICAPI:
+            logging.warning("ytmusicapi is still %s after the upgrade", fresh)
         try:
             import ytm_accounts
             ytm_accounts.reset_ready()
         except Exception:
             pass
-        return True
+        return _version_tuple(fresh) >= _MIN_YTMUSICAPI or bool(fresh)
     except ImportError as exc:
         logging.warning("ytmusicapi install failed: %s", err or exc)
         return False
+
+
+def _ytdlp_version(path=None):
+    path = path or _find_ytdlp()
+    if not path:
+        return ""
+    try:
+        result = subprocess.run(
+            [path, "--version"],
+            capture_output=True, text=True, timeout=20,
+            env={**os.environ, "PYTHONPATH": BIN_DIR + os.pathsep + os.environ.get("PYTHONPATH", "")},
+        )
+        line = (result.stdout or result.stderr or "").strip().splitlines()
+        return line[0][:80] if line else ""
+    except Exception as exc:
+        logging.warning("Could not read the yt-dlp version: %s", exc)
+        return ""
 
 
 def run(port=9876, log_level="INFO", codec="auto", log_file="", no_node_worker=False, accounts_dir=""):
@@ -2517,6 +2688,10 @@ def run(port=9876, log_level="INFO", codec="auto", log_file="", no_node_worker=F
         handlers=handlers,
         force=True,
     )
+    memory = _MemoryLog()
+    memory.setFormatter(logging.Formatter("%(asctime)s [%(levelname)s] %(message)s"))
+    logging.getLogger().addHandler(memory)
+    _RUNTIME["log_file"] = log_file
     logging.info("ytmproxy log file: %s", log_file)
     import ytm_accounts
     ytm_accounts.configure(accounts_dir)
@@ -2534,6 +2709,11 @@ def run(port=9876, log_level="INFO", codec="auto", log_file="", no_node_worker=F
             logging.warning("yt-dlp auto-download error: %s", e)
     # Auto-install yt-dlp-ejs for JS challenge support
     _install_ytdlp_ejs()
+    ytdlp_path = _find_ytdlp()
+    _RUNTIME["ytdlp"] = _ytdlp_version(ytdlp_path)
+    logging.info("yt-dlp %s (%s)", _RUNTIME["ytdlp"] or "missing", ytdlp_path or "-")
+    logging.info("ytmusicapi %s", _RUNTIME.get("ytmusicapi") or _ytmusicapi_version() or "missing")
+    logging.info("Audio clients: auto uses the yt-dlp default, then %s", _PLAYER_FALLBACK)
     # Create yt-dlp cache dir for preprocessed player cache
     os.makedirs(os.path.join(BIN_DIR, "ytdlp_cache"), exist_ok=True)
     # Enable preprocessed player cache in yt-dlp-ejs for faster subsequent extractions

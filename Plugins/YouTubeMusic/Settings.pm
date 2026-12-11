@@ -55,7 +55,7 @@ sub handler {
         $codec = 'auto' unless grep { $_ eq $codec } qw(auto mp3 flac aac);
         $prefs->set('codec', $codec);
         my $player_client = $params->{pref_player_client} || 'auto';
-        $player_client = 'auto' unless grep { $_ eq $player_client } qw(auto tv android web ios mweb web_embedded);
+        $player_client = 'auto' unless grep { $_ eq $player_client } qw(auto tv_samsung visionos tv_downgraded web_safari mweb web_embedded tv android web ios);
         $prefs->set('player_client', $player_client);
         # Save playlists — collect all name/browseId pairs
         my @playlists;

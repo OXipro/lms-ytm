@@ -160,13 +160,17 @@
   [% END %]
   [% WRAPPER setting title="PLUGIN_YOUTUBEMUSIC_PLAYER_CLIENT" desc="PLUGIN_YOUTUBEMUSIC_PLAYER_CLIENT_DESC" %]
     <select name="pref_player_client" id="pref_player_client">
-      <option value="auto" [% IF pref_player_client == 'auto' || !pref_player_client %]selected[% END %]>Auto (Android, Web, iOS, TV)</option>
-      <option value="tv" [% IF pref_player_client == 'tv' %]selected[% END %]>TV</option>
-      <option value="android" [% IF pref_player_client == 'android' %]selected[% END %]>Android</option>
-      <option value="web" [% IF pref_player_client == 'web' %]selected[% END %]>Web</option>
-      <option value="ios" [% IF pref_player_client == 'ios' %]selected[% END %]>iOS</option>
+      <option value="auto" [% IF pref_player_client == 'auto' || !pref_player_client %]selected[% END %]>Auto (TV Samsung, visionOS)</option>
+      <option value="tv_samsung" [% IF pref_player_client == 'tv_samsung' %]selected[% END %]>TV Samsung</option>
+      <option value="visionos" [% IF pref_player_client == 'visionos' %]selected[% END %]>visionOS</option>
+      <option value="tv_downgraded" [% IF pref_player_client == 'tv_downgraded' %]selected[% END %]>TV downgraded</option>
+      <option value="web_safari" [% IF pref_player_client == 'web_safari' %]selected[% END %]>Web Safari</option>
       <option value="mweb" [% IF pref_player_client == 'mweb' %]selected[% END %]>Mobile web</option>
       <option value="web_embedded" [% IF pref_player_client == 'web_embedded' %]selected[% END %]>Embedded web</option>
+      <option value="tv" [% IF pref_player_client == 'tv' %]selected[% END %]>TV (often no audio)</option>
+      <option value="android" [% IF pref_player_client == 'android' %]selected[% END %]>Android (often no audio)</option>
+      <option value="web" [% IF pref_player_client == 'web' %]selected[% END %]>Web (often no audio)</option>
+      <option value="ios" [% IF pref_player_client == 'ios' %]selected[% END %]>iOS (often no audio)</option>
     </select>
   [% END %]
   [% WRAPPER setting title="Audio Codec" desc="Select the audio codec for streaming. MP3 is compatible with all players. FLAC is lossless but requires more CPU. AAC is used as a fallback on some systems. Auto selects the best available codec automatically." %]
@@ -260,7 +264,7 @@
     <label for="pref_disable_node_worker">Disable persistent Node worker (saves ~140MB RAM, slower track starts)</label>
   [% END %]
 
-  [% WRAPPER setting title="Logging" desc="Configure proxy logging. The proxy log is useful for diagnosing playback issues. Leave the log path empty to use the default location (YouTubeMusic/Bin/ytmproxy.log in the LMS cache folder). piCorePlayer users can set the path to /var/log/slimserver/ytmproxy.log to make it available in the pCP Diagnostics/Logs interface." %]
+  [% WRAPPER setting title="Logging" desc="Recent proxy messages are shown here, including yt-dlp and ytmusicapi versions, slow catalogue calls, and why a track had no audio. Leave the log path empty to use the default location (YouTubeMusic/Bin/ytmproxy.log in the LMS cache folder). piCorePlayer users can set the path to /var/log/slimserver/ytmproxy.log to make it available in the pCP Diagnostics/Logs interface." %]
     <table style="border-collapse:collapse;width:100%;">
       <tr>
         <td style="padding:4px 8px;width:120px;">Log file path</td>
@@ -287,7 +291,30 @@
                 document.getElementById('logPathDisplay').textContent = '(proxy not running)';
             });
     })();
+    function loadYtmLogs() {
+        var box = document.getElementById('ytmLogBox');
+        var meta = document.getElementById('ytmLogMeta');
+        fetch('/plugins/YouTubeMusic/proxy/logs')
+            .then(function(r) { return r.json(); })
+            .then(function(d) {
+                meta.textContent = 'ytmusicapi ' + (d.ytmusicapi || '?')
+                    + ' · yt-dlp ' + (d.ytdlp || '?');
+                var lines = d.lines || [];
+                box.textContent = lines.length ? lines.join('\n') : '(no proxy log yet)';
+                box.scrollTop = box.scrollHeight;
+            })
+            .catch(function() {
+                meta.textContent = '';
+                box.textContent = '(proxy not running)';
+            });
+    }
     </script>
+    <p style="margin-top:8px;">
+      <button type="button" onclick="loadYtmLogs()">Refresh log</button>
+      <span id="ytmLogMeta" style="margin-left:10px;"></span>
+    </p>
+    <pre id="ytmLogBox" style="max-height:320px;overflow:auto;background:#1e1e1e;color:#ddd;padding:8px;font-size:12px;white-space:pre-wrap;">Loading...</pre>
+    <script>loadYtmLogs();</script>
   [% END %]
 
   [% WRAPPER setting title="Path Overrides" desc="Override auto-detected binary paths. Leave empty to use auto-detection. Useful when binaries are installed in non-standard locations. Restart LMS after saving." %]

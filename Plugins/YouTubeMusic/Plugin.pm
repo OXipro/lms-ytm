@@ -355,7 +355,7 @@ sub _find_python {
 }
 
 sub _register_proxy_handlers {
-    for my $ep (qw(ytdlp_status ffmpeg_status codec ping)) {
+    for my $ep (qw(ytdlp_status ffmpeg_status codec ping logs)) {
         my $endpoint = $ep;
         Slim::Web::Pages->addRawFunction(
             "plugins/YouTubeMusic/proxy/$endpoint",
